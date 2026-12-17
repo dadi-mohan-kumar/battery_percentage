@@ -1,121 +1,158 @@
+import 'package:battery_plus/battery_plus.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'battery_logger.dart';
+import 'firebase_options.dart';
+import 'notion_service.dart';
+
+/// Runs in a separate headless isolate when a push arrives while the app is
+/// in the background or terminated. Must be top-level and kept by the compiler.
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  if (!_shouldLog(message)) return;
+  try {
+    await captureAndLog(source: 'push');
+  } catch (e) {
+    debugPrint('[BatteryLogger] background log failed: $e');
+  }
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+/// Logs on every push, unless the push carries custom data `action` set to
+/// something other than `log_battery`.
+bool _shouldLog(RemoteMessage m) {
+  final action = m.data['action'];
+  return action == null || action == 'log_battery';
+}
 
-  // This widget is the root of your application.
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  runApp(const BatteryApp());
+}
+
+class BatteryApp extends StatelessWidget {
+  const BatteryApp({super.key});
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      title: 'Battery Logger',
+      theme: ThemeData(colorSchemeSeed: Colors.green, useMaterial3: true),
+      home: const HomePage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<HomePage> createState() => _HomePageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _HomePageState extends State<HomePage> {
+  String? _token;
+  int? _level;
+  String _status = '';
+  bool _busy = false;
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final messaging = FirebaseMessaging.instance;
+    await messaging.requestPermission(alert: true, badge: true, sound: true);
+
+    // Push received while the app is open (foreground).
+    FirebaseMessaging.onMessage.listen((message) async {
+      if (!_shouldLog(message)) return;
+      await _log(source: 'push-foreground');
     });
+
+    // getToken() is deprecated in favour of register()/onRegistered (FID), but
+    // the Firebase console's "Send test message" needs a classic FCM token.
+    // ignore: deprecated_member_use
+    final token = await messaging.getToken();
+    debugPrint('[BatteryLogger] FCM token: $token');
+    // ignore: deprecated_member_use
+    messaging.onTokenRefresh.listen((t) => setState(() => _token = t));
+
+    final level = await Battery().batteryLevel;
+    if (!mounted) return;
+    setState(() {
+      _token = token;
+      _level = level;
+      if (!NotionService.isConfigured) {
+        _status = 'Notion not configured: run with --dart-define values.';
+      }
+    });
+  }
+
+  Future<void> _log({required String source}) async {
+    setState(() {
+      _busy = true;
+      _status = 'Logging…';
+    });
+    try {
+      final level = await captureAndLog(source: source);
+      final now = DateTime.now();
+      final hhmm =
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+      _level = level;
+      _status = 'Logged $level% to Notion at $hhmm';
+    } catch (e) {
+      _status = 'Failed: $e';
+    }
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
+      appBar: AppBar(title: const Text('Battery Logger')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Text(
+            _level == null ? '--%' : '$_level%',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.displayLarge,
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _busy ? null : () => _log(source: 'manual'),
+            icon: const Icon(Icons.cloud_upload),
+            label: const Text('Log now'),
+          ),
+          const SizedBox(height: 12),
+          Text(_status, textAlign: TextAlign.center),
+          const Divider(height: 40),
+          const Text('FCM token (paste in Firebase console → Send test message):'),
+          const SizedBox(height: 8),
+          SelectableText(_token ?? 'Fetching…',
+              style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _token == null
+                ? null
+                : () {
+                    Clipboard.setData(ClipboardData(text: _token!));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Token copied')));
+                  },
+            icon: const Icon(Icons.copy),
+            label: const Text('Copy token'),
+          ),
+        ],
       ),
     );
   }

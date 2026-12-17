@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "99776713179",
+    "project_id": "battery-logger-7ea6d",
+    "storage_bucket": "battery-logger-7ea6d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:99776713179:android:86201b6796cba79a7057fe",
+        "android_client_info": {
+          "package_name": "com.example.battery_per"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBFybwuQcjcgcPRXw3HHPUZAefU57WlPig"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
